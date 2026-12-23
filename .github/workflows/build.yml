@@ -1,67 +1,340 @@
 name: Build
 
 on:
-    push:
-        paths-ignore:
-            - "last_update"
-            - "README.md"
-            - "LICENSE"
-    schedule:
-        - cron: "0 0 * * 1"
-        - cron: "0 0 10 * *"
-    workflow_dispatch:
+  push:
+    paths-ignore:
+      - "last_update"
+      - "README.md"
+      - "LICENSE"
+  schedule:
+    - cron: "0 0 * * 1"
+    - cron: "0 0 10 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-    build:
-        runs-on: ubuntu-latest
+  build-basic:
+    runs-on: ubuntu-latest
+    outputs:
+      new_release: ${{ steps.check.outputs.new_release }}
+      latest: ${{ steps.check.outputs.latest }}
 
-        steps:
-            - uses: actions/checkout@v6
+    steps:
+      - uses: actions/checkout@v6
 
-            - name: Check version
-              run: |
-                latest=$(curl -s $GITHUB_API_URL/repos/outloudvi/mw2fcitx/releases/latest | jq -r .tag_name)
-                echo "Latest release is $latest"
-                last_update=$(cat last_update)
-                echo "Last update is $last_update"
-                if [ "$latest" = "$last_update" ]; then
-                    echo "No new release, skip following steps"
-                    echo "NEW_RELEASE=false" >> $GITHUB_ENV
-                else
-                    echo "New release found, continue"
-                    echo "NEW_RELEASE=true" >> $GITHUB_ENV
-                    echo $latest > last_update
-                    echo "latest=$latest" >> $GITHUB_ENV
+      - name: Check version
+        id: check
+        run: |
+          latest=$(curl -fsSL "$GITHUB_API_URL/repos/outloudvi/mw2fcitx/releases/latest" | jq -r .tag_name)
+          echo "Latest release is $latest"
+          last_update=$(cat last_update)
+          echo "Last update is $last_update"
+          if [ -z "$latest" ] || [ "$latest" = "null" ]; then
+            echo "Failed to fetch latest tag" >&2
+            exit 1
+          fi
+          if [ "$latest" = "$last_update" ]; then
+            echo "No new release, skip following steps"
+            echo "new_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New release found, continue"
+            echo "new_release=true" >> "$GITHUB_OUTPUT"
+            echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get dict
+        if: steps.check.outputs.new_release == 'true'
+        run: |
+          wget -q https://github.com/outloudvi/mw2fcitx/releases/latest/download/moegirl.dict.yaml
+
+      - name: Make zip release
+        if: steps.check.outputs.new_release == 'true'
+        run: |
+          python3 ./makezip.py ./moegirl.dict.yaml ./dist/gboard.zip
+
+      - name: Make db release
+        if: steps.check.outputs.new_release == 'true'
+        run: |
+          python3 ./makedb.py ./moegirl.dict.yaml ./dist/PersonalDictionary.db
+
+      - name: Upload basic artifacts
+        if: steps.check.outputs.new_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: basic-dist
+          path: |
+            dist/gboard.zip
+            dist/PersonalDictionary.db
+
+      - name: Upload source dict
+        if: steps.check.outputs.new_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dict-source
+          path: moegirl.dict.yaml
+
+  build-sysdict:
+    needs: build-basic
+    if: needs.build-basic.outputs.new_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FRIDA_VERSION: "17.32.1"
+      FRIDA_TOOLS_VERSION: "14.13.2"
+      ASSETS_TAG: ${{ vars.PRIVATE_ASSETS_TAG || 'assets' }}
+
+    steps:
+      - name: Check private assets configuration
+        id: cfg
+        env:
+          PRIVATE_ASSETS_REPO: ${{ secrets.PRIVATE_ASSETS_REPO }}
+          PRIVATE_ASSETS_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
+        run: |
+          if [ -z "$PRIVATE_ASSETS_REPO" ] || [ -z "$PRIVATE_ASSETS_TOKEN" ]; then
+            echo "::warning::PRIVATE_ASSETS_REPO or PRIVATE_ASSETS_TOKEN not set; skipping system_optional_dict_3_3 build."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v6
+        if: steps.cfg.outputs.ready == 'true'
+
+      - name: Free disk space
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Enable KVM permissions
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Set up Python
+        if: steps.cfg.outputs.ready == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up JDK
+        if: steps.cfg.outputs.ready == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Frida tools and frida-server
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          python3 -m pip install --upgrade "frida==${FRIDA_VERSION}" "frida-tools==${FRIDA_TOOLS_VERSION}"
+          curl -fsSL -o "$RUNNER_TEMP/frida-server.xz" \
+            "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz"
+          xz -df "$RUNNER_TEMP/frida-server.xz"
+          chmod 755 "$RUNNER_TEMP/frida-server"
+
+      - name: Ensure Android build-tools d8 is available
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if ! compgen -G "$SDK_ROOT/build-tools/*/d8" > /dev/null; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+
+      - name: Download source dict
+        if: steps.cfg.outputs.ready == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: dict-source
+          path: .
+
+      - name: Download Gboard APK and seed from private repo
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_ASSETS_TOKEN }}
+          PRIVATE_ASSETS_REPO: ${{ secrets.PRIVATE_ASSETS_REPO }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/assets"
+          gh release download "$ASSETS_TAG" \
+            --repo "$PRIVATE_ASSETS_REPO" \
+            --dir "$RUNNER_TEMP/assets"
+          ls -lh "$RUNNER_TEMP/assets"
+          if [ ! -f "$RUNNER_TEMP/assets/gboard-zh-seed.tar.gz" ]; then
+            echo "Missing gboard-zh-seed.tar.gz in $PRIVATE_ASSETS_REPO@$ASSETS_TAG" >&2
+            exit 1
+          fi
+
+      - name: Compile system_optional_dict_3_3 and module on AVD
+        if: steps.cfg.outputs.ready == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          disk-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu guest -feature -Vulkan -no-snapshot -writable-system -no-metrics
+          script: |
+            set -euo pipefail
+            PKG="com.google.android.inputmethod.latin"
+            ASSETS="$RUNNER_TEMP/assets"
+
+            adb root
+            adb wait-for-device
+
+            if adb shell "[ -d /product/app/LatinIMEGooglePrebuilt ]"; then
+              echo "Removing preinstalled LatinIMEGooglePrebuilt..."
+              adb disable-verity
+              adb reboot
+              adb wait-for-device
+              adb root
+              adb wait-for-device
+              adb remount
+              adb shell "rm -rf /product/app/LatinIMEGooglePrebuilt"
+              adb reboot
+              adb wait-for-device
+              for i in $(seq 1 90); do
+                if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                  break
                 fi
-            
-            - name: Get dict
-              if: ${{ env.NEW_RELEASE == 'true' }}
-              run: |
-                wget https://github.com/outloudvi/mw2fcitx/releases/latest/download/moegirl.dict.yaml
+                sleep 1
+              done
+              adb root
+              adb wait-for-device
+            fi
 
-            - name: Make zip release
-              if: ${{ env.NEW_RELEASE == 'true' }}
-              run: |
-                python ./makezip.py ./moegirl.dict.yaml ./dist/gboard.zip
-            
-            - name: Make db release
-              if: ${{ env.NEW_RELEASE == 'true' }}
-              run: |
-                python ./makedb.py ./moegirl.dict.yaml ./dist/PersonalDictionary.db
+            echo "Installing Gboard..."
+            BUNDLE=$(find "$ASSETS" -maxdepth 1 \( -name '*.apkm' -o -name '*.xapk' -o -name '*.zip' \) | head -n 1 || true)
+            if [ -n "$BUNDLE" ]; then
+              TMP_APK="$RUNNER_TEMP/gboard_apks"
+              rm -rf "$TMP_APK" && mkdir -p "$TMP_APK"
+              unzip -q "$BUNDLE" -d "$TMP_APK"
+              mapfile -t APKS < <(find "$TMP_APK" -name '*.apk' | sort)
+              adb install-multiple -r "${APKS[@]}"
+            else
+              SINGLE_APK=$(find "$ASSETS" -maxdepth 1 -name '*.apk' | head -n 1 || true)
+              if [ -z "$SINGLE_APK" ]; then
+                echo "No Gboard APK/bundle found in $ASSETS" >&2
+                exit 1
+              fi
+              adb install -r "$SINGLE_APK"
+            fi
 
-            - name: Release
-              uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b
-              if: ${{ env.NEW_RELEASE == 'true' }}
-              with:
-                tag_name: ${{ env.latest }}
-                files: dist/*
-            
-            - name: Update last_update
-              if: ${{ env.NEW_RELEASE == 'true' }}
-              run: |
-                git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                git config --global user.name "github-actions[bot]"
-                git add last_update
-                git commit -m "$(date +'%Y-%m-%d') update"
-                git push
-            
+            echo "Seeding Gboard zh-CN configuration and superpack..."
+            adb push "$ASSETS/gboard-zh-seed.tar.gz" /data/local/tmp/gboard-zh-seed.tar.gz
+            adb shell "
+              set -e
+              mkdir -p /data/user/0/$PKG /data/user_de/0/$PKG
+              tar -xzf /data/local/tmp/gboard-zh-seed.tar.gz -C /
+              rm -f /data/local/tmp/gboard-zh-seed.tar.gz
+              OWNER=\$(stat -c '%u:%g' /data/user/0/$PKG)
+              if [ \"\$OWNER\" = \"0:0\" ]; then
+                UID_NUM=\$(dumpsys package $PKG | awk -F= '/userId=/{print \$2; exit}' | tr -d '\r')
+                OWNER=\"\$UID_NUM:\$UID_NUM\"
+              fi
+              chown -R \"\$OWNER\" /data/user/0/$PKG /data/user_de/0/$PKG
+              restorecon -R /data/user/0/$PKG /data/user_de/0/$PKG
+              am force-stop $PKG
+              ime enable $PKG/com.android.inputmethod.latin.LatinIME
+              ime set $PKG/com.android.inputmethod.latin.LatinIME
+            "
+
+            echo "Opening an input field so Gboard initializes zh-CN HMM engine..."
+            adb shell "input keyevent KEYCODE_WAKEUP; am start -a android.settings.SETTINGS"
+            sleep 4
+            for attempt in 1 2 3 4; do
+              if adb shell "dumpsys input_method" | grep -q "mInputShown=true"; then
+                break
+              fi
+              adb shell "uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1 || true"
+              COORDS=$(adb shell "cat /data/local/tmp/ui.xml 2>/dev/null || true" | python3 -c '
+              import re, sys, xml.etree.ElementTree as ET
+              raw = sys.stdin.read()
+              start = raw.find("<?xml")
+              if start < 0:
+                  sys.exit(0)
+              root = ET.fromstring(raw[start:])
+              for node in root.iter("node"):
+                  text = (node.attrib.get("text") or "") + " " + (node.attrib.get("content-desc") or "")
+                  cls = node.attrib.get("class") or ""
+                  if "Search" in text or cls == "android.widget.EditText":
+                      m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+                      if m:
+                          x1, y1, x2, y2 = map(int, m.groups())
+                          print(f"{(x1+x2)//2} {(y1+y2)//2}")
+                          break
+              ')
+              if [ -n "$COORDS" ]; then
+                echo "Tapping input node at $COORDS (attempt $attempt)"
+                adb shell "input tap $COORDS"
+              else
+                echo "Fallback tap at 350 660 (attempt $attempt)"
+                adb shell "input tap 350 660"
+              fi
+              sleep 3
+            done
+            adb shell "dumpsys input_method" | grep -q "mInputShown=true"
+
+            mkdir -p dist-sysdict
+            python3 ./makesysdict.py ./moegirl.dict.yaml ./dist-sysdict/system_optional_dict_3_3 \
+              --freq 10 \
+              --token-cat 16 \
+              --raw-max-len 2 \
+              --frida-server "$RUNNER_TEMP/frida-server"
+            python3 ./makemodule.py ./dist-sysdict/system_optional_dict_3_3 ./dist-sysdict/moedict-gboard-module.zip \
+              --version "${{ needs.build-basic.outputs.latest }}"
+
+      - name: Upload sysdict artifacts
+        if: steps.cfg.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sysdict-dist
+          path: dist-sysdict/*
+
+  release:
+    needs: [build-basic, build-sysdict]
+    if: always() && needs.build-basic.outputs.new_release == 'true' && needs.build-basic.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download basic artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: basic-dist
+          path: release-files
+
+      - name: Download sysdict artifacts
+        if: needs.build-sysdict.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: sysdict-dist
+          path: release-files
+
+      - name: Release
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b
+        with:
+          tag_name: ${{ needs.build-basic.outputs.latest }}
+          files: release-files/*
+
+      - name: Update last_update
+        run: |
+          echo "${{ needs.build-basic.outputs.latest }}" > last_update
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+          git add last_update
+          git commit -m "$(date +'%Y-%m-%d') update"
+          git push

@@ -1,0 +1,21 @@
+# Local APKs and seed archives
+*.apk
+*.apkm
+*.apks
+*.xapk
+gboard-zh-seed.tar.gz
+
+# Local build artifacts and intermediate files
+system_optional_dict_3_3
+moedict-gboard-module.zip
+dist/gboard.zip
+dist/system_optional_dict_3_3
+dist/moedict-gboard-module.zip
+dictionary.txt
+moegirl.dict.yaml
+*.dex
+*.class
+
+# Python cache
+__pycache__/
+*.py[cod]

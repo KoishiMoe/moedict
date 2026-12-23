@@ -1,36 +1,59 @@
 # moedict
-适用于Gboard的某二次元（？）百科网站词库（自定义短语）
+适用于 Gboard 简体中文的萌娘百科词库
 
 ## 使用
 
-### 方法一：导入zip
-* 在release下载最新的`gboard.zip`
-* 打开Gboard设置-词典-个人词典-简体中文，点右上角导入，选择下载的zip文件，等待导入完成
+### 方法一：刷入 Root 模块（推荐）
+在 Release 下载最新的 `moedict-gboard-module.zip`，使用 Magisk、KernelSU 或 APatch 刷入后重启 Gboard 即可。
 
+- 词库写入 `system_optional_dict_3_3`，不会覆盖个人词典、学习数据，也不受个人词典 10,000 条导入上限影响。
+- 2 字及以下词条仅保留全拼匹配，避免九键下大量二字词简拼挤掉“我”“一”等常用单字；3 字及以上词条支持全拼与简拼。
+- 卸载模块时会自动移除该词库文件。
+
+### 方法二：手动替换 `system_optional_dict_3_3`
+1. 在 Release 下载最新的 `system_optional_dict_3_3`
+2. 强行停止 Gboard
+3. 复制到 `/data/user/0/com.google.android.inputmethod.latin/files/system_optional_dict_3_3`（或 `/data/data/...`）
+4. 将文件所有者、SELinux 上下文对齐同目录，权限设为 `600`
+5. 重新打开 Gboard
+
+### 方法三：导入 `gboard.zip`
 > [!NOTE]
-> 导入过程没有进度条，取决于你的手机性能，可能需要5～15分钟，请耐心等待
+> 新版 Gboard 对个人词典导入存在 10,000 条上限（按启用布局均分），仅建议无法使用 Root 的用户尝试。
 
-### 方法二：导入db
+* 在 Release 下载最新的 `gboard.zip`
+* 打开 Gboard 设置 - 词典 - 个人词典 - 简体中文，点右上角导入，选择下载的 zip 文件，等待导入完成
+
+### 方法四：导入 `PersonalDictionary.db`
 > [!WARNING]
-> 本方法需要root权限，且会覆盖你现有的个人词典，请确认你只需要使用这一个词库，并有基础的linux文件权限的知识
+> 本方法需要 Root 权限，会覆盖现有的个人词典，且同样受新版 Gboard 的条数上限限制。
 
-> [!NOTE]
-> 如果你的手机上只有Gboard这一个输入法，在强行停止后，系统可能会自动将其重启，建议安装一个备用输入法以防出现异常
+1. 在 Release 下载最新的 `PersonalDictionary.db`
+2. 强行停止 Gboard
+3. 使用支持 Root 的文件管理器打开 `/data/data/com.google.android.inputmethod.latin/databases`
+4. （建议）备份现有的 `PersonalDictionary.db` 和 `PersonalDictionary.db-journal`
+5. 替换 `PersonalDictionary.db` 并对齐同目录下其他文件的所有者和权限
+6. 重新打开 Gboard 并在个人词典页面检查
 
-1. 在release下载最新的`PersonalDictionary.db`
-2. 强行停止Gboard
-3. 使用任意支持root的文件管理器打开`/data/data/com.google.android.inputmethod.latin/databases`
-4. （建议）备份现有的`PersonalDictionary.db`和`PersonalDictionary.db-journal`
-5. 删除`PersonalDictionary.db`和`PersonalDictionary.db-journal`，然后把你下载的`PersonalDictionary.db`复制到这个目录，参考同目录下其他文件设置所有者和权限
-6. 打开Gboard，重新设置其为默认输入法，打开个人词典页面检查是否成功导入
+## 自行编译与 CI
 
-> [!TIP]
-> 如果替换数据库后发现不生效，可以在Gboard的个人词典页面随便添加一个单词，之后其他词就会生效了。
+本地编译 `system_optional_dict_3_3`（需要已 Root 的设备或模拟器、JDK、`d8`、`frida` 与 `frida-tools`）：
+
+```bash
+python3 makesysdict.py moegirl.dict.yaml system_optional_dict_3_3 --freq 10 --token-cat 16 --raw-max-len 2
+python3 makemodule.py system_optional_dict_3_3 moedict-gboard-module.zip
+```
+
+GitHub Actions 自动构建 `system_optional_dict_3_3` 和模块包需要在仓库 Secrets 中配置：
+- `PRIVATE_ASSETS_REPO`：存放 Gboard `x86_64` 安装包（`.apkm` / `.xapk` / `.zip` / `.apk`）和 `gboard-zh-seed.tar.gz` 的私有仓库（Release tag 默认为 `assets`，可通过仓库变量 `PRIVATE_ASSETS_TAG` 修改）
+- `PRIVATE_ASSETS_TOKEN`：仅对该私有仓库具备只读 `Contents` 权限的 PAT
+
+未配置上述 Secrets 时，CI 会自动跳过 `system_optional_dict_3_3` 构建，仅发布 `gboard.zip` 与 `PersonalDictionary.db`。
 
 ## 来源
 
-由 https://github.com/outloudvi/mw2fcitx 提供的萌百fcitx5词库，经转换而来
+由 https://github.com/outloudvi/mw2fcitx 提供的萌百 fcitx5 词库经转换而来。
 
 ## License
 
-代码使用`Unlicense`，词库文件遵循上游许可
+代码使用 `Unlicense`，词库文件遵循上游许可。
