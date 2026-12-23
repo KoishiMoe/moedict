@@ -107,7 +107,6 @@ jobs:
         run: |
           df -h
           sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /usr/local/share/powershell /usr/share/swift
-          sudo docker image prune --all --force || true
           df -h
 
       - name: Enable KVM permissions
@@ -173,6 +172,8 @@ jobs:
 
       - name: Compile system_optional_dict_3_3 and module on AVD
         if: steps.cfg.outputs.ready == 'true'
+        env:
+          MOEDICT_VERSION: ${{ needs.build-basic.outputs.latest }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -183,115 +184,7 @@ jobs:
           disk-size: 4096M
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu guest -feature -Vulkan -no-snapshot -writable-system -no-metrics
-          script: |
-            set -euo pipefail
-            PKG="com.google.android.inputmethod.latin"
-            ASSETS="$RUNNER_TEMP/assets"
-
-            adb root
-            adb wait-for-device
-
-            if adb shell "[ -d /product/app/LatinIMEGooglePrebuilt ]"; then
-              echo "Removing preinstalled LatinIMEGooglePrebuilt..."
-              adb disable-verity
-              adb reboot
-              adb wait-for-device
-              adb root
-              adb wait-for-device
-              adb remount
-              adb shell "rm -rf /product/app/LatinIMEGooglePrebuilt"
-              adb reboot
-              adb wait-for-device
-              for i in $(seq 1 90); do
-                if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-                  break
-                fi
-                sleep 1
-              done
-              adb root
-              adb wait-for-device
-            fi
-
-            echo "Installing Gboard..."
-            BUNDLE=$(find "$ASSETS" -maxdepth 1 \( -name '*.apkm' -o -name '*.xapk' -o -name '*.zip' \) | head -n 1 || true)
-            if [ -n "$BUNDLE" ]; then
-              TMP_APK="$RUNNER_TEMP/gboard_apks"
-              rm -rf "$TMP_APK" && mkdir -p "$TMP_APK"
-              unzip -q "$BUNDLE" -d "$TMP_APK"
-              mapfile -t APKS < <(find "$TMP_APK" -name '*.apk' | sort)
-              adb install-multiple -r "${APKS[@]}"
-            else
-              SINGLE_APK=$(find "$ASSETS" -maxdepth 1 -name '*.apk' | head -n 1 || true)
-              if [ -z "$SINGLE_APK" ]; then
-                echo "No Gboard APK/bundle found in $ASSETS" >&2
-                exit 1
-              fi
-              adb install -r "$SINGLE_APK"
-            fi
-
-            echo "Seeding Gboard zh-CN configuration and superpack..."
-            adb push "$ASSETS/gboard-zh-seed.tar.gz" /data/local/tmp/gboard-zh-seed.tar.gz
-            adb shell "
-              set -e
-              mkdir -p /data/user/0/$PKG /data/user_de/0/$PKG
-              tar -xzf /data/local/tmp/gboard-zh-seed.tar.gz -C /
-              rm -f /data/local/tmp/gboard-zh-seed.tar.gz
-              OWNER=\$(stat -c '%u:%g' /data/user/0/$PKG)
-              if [ \"\$OWNER\" = \"0:0\" ]; then
-                UID_NUM=\$(dumpsys package $PKG | awk -F= '/userId=/{print \$2; exit}' | tr -d '\r')
-                OWNER=\"\$UID_NUM:\$UID_NUM\"
-              fi
-              chown -R \"\$OWNER\" /data/user/0/$PKG /data/user_de/0/$PKG
-              restorecon -R /data/user/0/$PKG /data/user_de/0/$PKG
-              am force-stop $PKG
-              ime enable $PKG/com.android.inputmethod.latin.LatinIME
-              ime set $PKG/com.android.inputmethod.latin.LatinIME
-            "
-
-            echo "Opening an input field so Gboard initializes zh-CN HMM engine..."
-            adb shell "input keyevent KEYCODE_WAKEUP; am start -a android.settings.SETTINGS"
-            sleep 4
-            for attempt in 1 2 3 4; do
-              if adb shell "dumpsys input_method" | grep -q "mInputShown=true"; then
-                break
-              fi
-              adb shell "uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1 || true"
-              COORDS=$(adb shell "cat /data/local/tmp/ui.xml 2>/dev/null || true" | python3 -c '
-              import re, sys, xml.etree.ElementTree as ET
-              raw = sys.stdin.read()
-              start = raw.find("<?xml")
-              if start < 0:
-                  sys.exit(0)
-              root = ET.fromstring(raw[start:])
-              for node in root.iter("node"):
-                  text = (node.attrib.get("text") or "") + " " + (node.attrib.get("content-desc") or "")
-                  cls = node.attrib.get("class") or ""
-                  if "Search" in text or cls == "android.widget.EditText":
-                      m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
-                      if m:
-                          x1, y1, x2, y2 = map(int, m.groups())
-                          print(f"{(x1+x2)//2} {(y1+y2)//2}")
-                          break
-              ')
-              if [ -n "$COORDS" ]; then
-                echo "Tapping input node at $COORDS (attempt $attempt)"
-                adb shell "input tap $COORDS"
-              else
-                echo "Fallback tap at 350 660 (attempt $attempt)"
-                adb shell "input tap 350 660"
-              fi
-              sleep 3
-            done
-            adb shell "dumpsys input_method" | grep -q "mInputShown=true"
-
-            mkdir -p dist-sysdict
-            python3 ./makesysdict.py ./moegirl.dict.yaml ./dist-sysdict/system_optional_dict_3_3 \
-              --freq 10 \
-              --token-cat 16 \
-              --raw-max-len 2 \
-              --frida-server "$RUNNER_TEMP/frida-server"
-            python3 ./makemodule.py ./dist-sysdict/system_optional_dict_3_3 ./dist-sysdict/moedict-gboard-module.zip \
-              --version "${{ needs.build-basic.outputs.latest }}"
+          script: bash ./ci_build_sysdict.sh
 
       - name: Upload sysdict artifacts
         if: steps.cfg.outputs.ready == 'true'
