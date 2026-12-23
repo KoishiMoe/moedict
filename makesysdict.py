@@ -304,9 +304,12 @@ def compile_sysdict(args):
 
             remote_cache_out = res.get("outPath")
             if res.get("error") == "NEED_INIT_ZH_CN":
+                samples = res.get("failedSamples")
+                extra = f" (samples={samples})" if samples else ""
                 raise RuntimeError(
                     "Gboard has not initialized the zh-CN HMM engine in the current process yet. "
                     "Bring up Gboard's Chinese keyboard once on the device, then re-run."
+                    + extra
                 )
             if not res.get("ok"):
                 raise RuntimeError(f"Dictionary compilation failed: {json.dumps(res, ensure_ascii=False)}")
