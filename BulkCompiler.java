@@ -82,7 +82,7 @@ public class BulkCompiler {
         return sb.toString();
     }
 
-    public static String compile(String tsvPath, String outPath, int freq, int tokenCat) throws Exception {
+    public static String compile(String tsvPath, String outPath, int freq, int tokenCat, int rawMaxLen) throws Exception {
         Class<?> efCls = Class.forName(ENGINE_FACTORY_CLASS);
         Object efInstance = getEngineFactoryInstance(efCls);
         if (efInstance == null) {
@@ -121,8 +121,11 @@ public class BulkCompiler {
             long t0 = System.currentTimeMillis();
             boolean newOk = (Boolean) mNew.invoke(null, handle);
             HashMap<Integer, int[]> idCache = new HashMap<>();
+            int[] zeroIds = new int[]{0};
             int inserted = 0;
             int failed = 0;
+            int rawCount = 0;
+            int segCount = 0;
             StringBuilder samples = new StringBuilder();
 
             try (BufferedReader br = new BufferedReader(
@@ -139,13 +142,21 @@ public class BulkCompiler {
                         continue;
                     }
                     String[] toks = py.split("\\s+");
-                    int[] ids = idCache.get(toks.length);
-                    if (ids == null) {
-                        ids = new int[toks.length];
-                        Arrays.fill(ids, tokenCat);
-                        idCache.put(toks.length, ids);
+                    boolean ok;
+                    if (toks.length <= rawMaxLen) {
+                        String joined = String.join("", toks);
+                        ok = (Boolean) mIns.invoke(null, handle, new String[]{joined}, zeroIds, word, freq, false, true);
+                        rawCount++;
+                    } else {
+                        int[] ids = idCache.get(toks.length);
+                        if (ids == null) {
+                            ids = new int[toks.length];
+                            Arrays.fill(ids, tokenCat);
+                            idCache.put(toks.length, ids);
+                        }
+                        ok = (Boolean) mIns.invoke(null, handle, toks, ids, word, freq, false, true);
+                        segCount++;
                     }
-                    boolean ok = (Boolean) mIns.invoke(null, handle, toks, ids, word, freq, false, true);
                     if (ok) {
                         inserted++;
                     } else {
@@ -173,6 +184,8 @@ public class BulkCompiler {
                     + ",\"newOk\":" + newOk
                     + ",\"inserted\":" + inserted
                     + ",\"failed\":" + failed
+                    + ",\"rawCount\":" + rawCount
+                    + ",\"segCount\":" + segCount
                     + ",\"dictSize\":" + dictSize
                     + ",\"persistOk\":" + persistOk
                     + ",\"insertMs\":" + (t1 - t0)

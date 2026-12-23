@@ -23,7 +23,7 @@ FRIDA_SCRIPT = r"""
 'use strict';
 
 rpc.exports = {
-  compile: function(dexPath, tsvPath, outFileName, freq, tokenCat) {
+  compile: function(dexPath, tsvPath, outFileName, freq, tokenCat, rawMaxLen) {
     let result = null;
     Java.perform(function() {
       try {
@@ -41,13 +41,14 @@ rpc.exports = {
         const compilerCls = loader.loadClass('BulkCompiler');
         const JString = Java.use('java.lang.String').class;
         const JInt = Java.use('java.lang.Integer').TYPE.value;
-        const method = compilerCls.getMethod('compile', [JString, JString, JInt, JInt]);
+        const method = compilerCls.getMethod('compile', [JString, JString, JInt, JInt, JInt]);
         const JInteger = Java.use('java.lang.Integer');
         const raw = method.invoke(null, [
           Java.use('java.lang.String').$new(tsvPath),
           Java.use('java.lang.String').$new(outPath),
           JInteger.valueOf(freq),
           JInteger.valueOf(tokenCat),
+          JInteger.valueOf(rawMaxLen),
         ]);
         const parsed = JSON.parse(String(raw));
         parsed.outPath = outPath;
@@ -296,6 +297,7 @@ def compile_sysdict(args):
                 out_filename,
                 args.freq,
                 args.token_cat,
+                args.raw_max_len,
             )
             if not isinstance(res, dict):
                 raise RuntimeError(f"Unexpected compiler response: {res!r}")
@@ -311,6 +313,7 @@ def compile_sysdict(args):
 
             print(
                 f"Compiled: inserted={res['inserted']:,} failed={res['failed']:,} "
+                f"(raw={res.get('rawCount', 0):,}, segmented={res.get('segCount', 0):,}) "
                 f"dictSize={res['dictSize']:,} insertMs={res['insertMs']} persistMs={res['persistMs']}"
             )
             if res.get("failed"):
@@ -353,7 +356,13 @@ def main():
     parser.add_argument("input", help="Input dictionary file (e.g. moegirl.dict.yaml).")
     parser.add_argument("output", help="Output binary path (e.g. system_optional_dict_3_3).")
     parser.add_argument("--freq", type=int, default=10, help="Word frequency passed to Gboard (default: 10).")
-    parser.add_argument("--token-cat", type=int, default=16, help="Token category (default: 16 for Chinese pinyin).")
+    parser.add_argument("--token-cat", type=int, default=16, help="Token category for multi-syllable words (default: 16 for Chinese pinyin).")
+    parser.add_argument(
+        "--raw-max-len",
+        type=int,
+        default=2,
+        help="Insert entries with <= N syllables as joined full-pinyin (tokenCat=0) to avoid T9 2-key jianpin collisions (default: 2; 0 disables).",
+    )
     parser.add_argument("-s", "--serial", default=None, help="adb/Frida device serial.")
     parser.add_argument("--package", default=DEFAULT_PACKAGE, help=f"Gboard package name (default: {DEFAULT_PACKAGE}).")
     parser.add_argument("--frida-server", default=None, help="Local frida-server binary to push if not running.")
